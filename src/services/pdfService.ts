@@ -709,20 +709,28 @@ export function generateEstimatePdfDoc(
   return doc;
 }
 
+export async function getInvoicePdfBlob(invoice: Invoice, settings: CompanySettings): Promise<Blob> {
+  const logoDataUrl = await loadLogoAsJpegDataUrl(settings.logoUrl);
+  const doc = generateInvoicePdfDoc(invoice, settings, logoDataUrl);
+  return doc.output('blob');
+}
+
+export async function getEstimatePdfBlob(estimate: Estimate, settings: CompanySettings): Promise<Blob> {
+  const logoDataUrl = await loadLogoAsJpegDataUrl(settings.logoUrl);
+  const doc = generateEstimatePdfDoc(estimate, settings, logoDataUrl);
+  return doc.output('blob');
+}
+
 /**
  * Returns a Blob Object URL for PDF Preview (avoids data:application/pdf iframe blocks)
  */
 export async function getInvoicePdfDataUrl(invoice: Invoice, settings: CompanySettings): Promise<string> {
-  const logoDataUrl = await loadLogoAsJpegDataUrl(settings.logoUrl);
-  const doc = generateInvoicePdfDoc(invoice, settings, logoDataUrl);
-  const blob = doc.output('blob');
+  const blob = await getInvoicePdfBlob(invoice, settings);
   return URL.createObjectURL(blob);
 }
 
 export async function getEstimatePdfDataUrl(estimate: Estimate, settings: CompanySettings): Promise<string> {
-  const logoDataUrl = await loadLogoAsJpegDataUrl(settings.logoUrl);
-  const doc = generateEstimatePdfDoc(estimate, settings, logoDataUrl);
-  const blob = doc.output('blob');
+  const blob = await getEstimatePdfBlob(estimate, settings);
   return URL.createObjectURL(blob);
 }
 

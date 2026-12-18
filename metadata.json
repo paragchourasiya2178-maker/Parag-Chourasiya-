@@ -1,6 +1,6 @@
 {
   "name": "Micro Crop Science GST Billing & Inventory",
-  "description": "Agricultural management system for Micro Crop Science featuring GST billing, inventory tracking, crop yield alerts, customer management, estimates, and offline synchronization.",
+  "description": "Online agricultural management system for Micro Crop Science featuring GST billing, inventory tracking, crop yield alerts, customer management, estimates, and cloud synchronization for PC and Android.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -11,7 +11,8 @@ import {
   BarChart3, 
   Settings, 
   ShieldCheck,
-  Briefcase
+  Briefcase,
+  Cloud
 } from 'lucide-react';
 
 export type ActiveTab = 
@@ -23,6 +24,7 @@ export type ActiveTab =
   | 'products' 
   | 'crops' 
   | 'reports' 
+  | 'workspace'
   | 'settings' 
   | 'admin';
 
@@ -102,6 +104,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: t.sidebar.reports,
       icon: BarChart3,
       roles: ['ADMIN', 'SALES_MANAGER', 'ACCOUNTANT'],
+    },
+    {
+      id: 'workspace' as ActiveTab,
+      label: t.sidebar.workspace,
+      icon: Cloud,
+      roles: ['ADMIN', 'SALES_MANAGER', 'STOREKEEPER', 'BILLING_STAFF', 'ACCOUNTANT'],
     },
     {
       id: 'settings' as ActiveTab,

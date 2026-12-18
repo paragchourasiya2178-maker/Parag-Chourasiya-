@@ -6,9 +6,12 @@ export type UserRole = 'ADMIN' | 'SALES_MANAGER' | 'STOREKEEPER' | 'BILLING_STAF
 
 export interface User {
   id: string;
+  loginId: string;
   name: string;
   email: string;
   role: UserRole;
+  authType: 'EMAIL' | 'LOGIN_ID';
+  hasPassword?: boolean;
   avatar?: string;
   phone?: string;
   active: boolean;

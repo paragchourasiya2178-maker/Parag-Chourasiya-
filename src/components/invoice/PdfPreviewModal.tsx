@@ -8,7 +8,11 @@ import {
   downloadEstimatePdf,
   shareInvoicePdfWhatsApp,
   shareInvoicePdfEmail,
+  getInvoicePdfBlob,
+  getEstimatePdfBlob,
 } from '../../services/pdfService';
+import { getAccessToken, googleSignIn } from '../../services/googleAuth';
+import { ensureErpDriveFolder, uploadFileToDrive, sendGmailMessage } from '../../services/googleWorkspace';
 import { useLanguage } from '../../i18n/LanguageContext';
 import {
   X,
@@ -23,6 +27,9 @@ import {
   Loader2,
   AlertCircle,
   FileCheck2,
+  HardDrive,
+  Send,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface PdfPreviewModalProps {
@@ -47,6 +54,11 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
   const [pdfError, setPdfError] = useState<string>('');
   const [viewMode, setViewMode] = useState<'document' | 'pdf'>('document');
   const [copiedMessage, setCopiedMessage] = useState<string>('');
+  const [workspaceBusy, setWorkspaceBusy] = useState<boolean>(false);
+  const [showGmailSendModal, setShowGmailSendModal] = useState<boolean>(false);
+  const [gmailTo, setGmailTo] = useState<string>('');
+  const [gmailSubject, setGmailSubject] = useState<string>('');
+  const [gmailBody, setGmailBody] = useState<string>('');
   const objectRef = useRef<HTMLIFrameElement>(null);
 
   const isInvoice = type === 'invoice';
@@ -164,6 +176,84 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
       window.setTimeout(() => window.print(), 150);
     } else {
       window.print();
+    }
+  };
+
+  const ensureWorkspaceToken = async (): Promise<string | null> => {
+    const existing = await getAccessToken();
+    if (existing) return existing;
+    try {
+      const res = await googleSignIn();
+      return res?.accessToken || null;
+    } catch {
+      showToast(t.workspace.signInCancelled);
+      return null;
+    }
+  };
+
+  const handleSaveToDrive = async () => {
+    setWorkspaceBusy(true);
+    try {
+      const token = await ensureWorkspaceToken();
+      if (!token) return;
+      const folderId = await ensureErpDriveFolder(token);
+      const pdfBlob = isInvoice
+        ? await getInvoicePdfBlob(docData as Invoice, settings)
+        : await getEstimatePdfBlob(docData as Estimate, settings);
+      const safeFilename = `${docNumber.replace(/[/\\?%*:|"<>]/g, '_')}_${
+        isInvoice ? 'GST_Invoice' : 'Estimate'
+      }.pdf`;
+      await uploadFileToDrive(token, safeFilename, 'application/pdf', pdfBlob, folderId);
+      showToast(`${t.workspace.pdfUploaded} (${safeFilename})`);
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setWorkspaceBusy(false);
+    }
+  };
+
+  const handleOpenGmailSend = async () => {
+    const token = await ensureWorkspaceToken();
+    if (!token) return;
+    setGmailSubject(`${docTitle} #${docNumber} - ${settings.companyName}`);
+    setGmailBody(
+      `Dear ${docData.customerName} (${docData.customerFirmName}),\n\n` +
+        `Please find attached ${docTitle} #${docNumber}.\n` +
+        `Total Amount: INR ${Number(docData.grandTotal || 0).toLocaleString('en-IN')}\n\n` +
+        `Regards,\n${settings.companyName}`
+    );
+    setShowGmailSendModal(true);
+  };
+
+  const handleConfirmGmailSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!gmailTo.trim()) return;
+    setWorkspaceBusy(true);
+    try {
+      const token = await ensureWorkspaceToken();
+      if (!token) return;
+      const pdfBlob = isInvoice
+        ? await getInvoicePdfBlob(docData as Invoice, settings)
+        : await getEstimatePdfBlob(docData as Estimate, settings);
+      const safeFilename = `${docNumber.replace(/[/\\?%*:|"<>]/g, '_')}_${
+        isInvoice ? 'GST_Invoice' : 'Estimate'
+      }.pdf`;
+      await sendGmailMessage(token, {
+        to: gmailTo.trim(),
+        subject: gmailSubject.trim(),
+        body: gmailBody,
+        attachment: {
+          filename: safeFilename,
+          mimeType: 'application/pdf',
+          blob: pdfBlob,
+        },
+      });
+      setShowGmailSendModal(false);
+      showToast(`${t.workspace.emailSentSuccess} (${gmailTo.trim()})`);
+    } catch (err) {
+      showToast((err as Error).message);
+    } finally {
+      setWorkspaceBusy(false);
     }
   };
 
@@ -290,6 +380,26 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
             >
               <Mail className="w-4 h-4" />
               <span>{pm.emailPdf}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={workspaceBusy}
+              onClick={() => void handleOpenGmailSend()}
+              className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl shadow-sm transition-all flex items-center space-x-1.5 cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{t.workspace.sendViaGmailBtn}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={workspaceBusy}
+              onClick={() => void handleSaveToDrive()}
+              className="px-3 py-2 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white rounded-xl shadow-sm transition-all flex items-center space-x-1.5 cursor-pointer"
+            >
+              <HardDrive className="w-3.5 h-3.5" />
+              <span>{t.workspace.saveDriveBtn}</span>
             </button>
 
             {pdfBlobUrl && (
@@ -703,6 +813,88 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Gmail Direct Send Confirmation Modal */}
+      {showGmailSendModal && (
+        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 text-xs">
+            <div className="flex items-start space-x-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-black text-slate-900 text-base">
+                  {t.workspace.confirmSendTitle}
+                </h3>
+                <p className="text-slate-600 mt-0.5">
+                  {t.workspace.confirmSendPdfDesc} ({docNumber}.pdf)
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={(e) => void handleConfirmGmailSend(e)} className="space-y-3">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  {t.workspace.toLabel}
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={gmailTo}
+                  onChange={(e) => setGmailTo(e.target.value)}
+                  placeholder="customer@example.com"
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  {t.workspace.subjectLabel}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={gmailSubject}
+                  onChange={(e) => setGmailSubject(e.target.value)}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  {t.workspace.messageBodyLabel}
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  value={gmailBody}
+                  onChange={(e) => setGmailBody(e.target.value)}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+
+              <div className="flex justify-end space-x-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={workspaceBusy}
+                  onClick={() => setShowGmailSendModal(false)}
+                  className="px-4 py-2 bg-slate-100 text-slate-700 font-bold rounded-xl cursor-pointer"
+                >
+                  {t.workspace.cancel}
+                </button>
+                <button
+                  type="submit"
+                  disabled={workspaceBusy}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl flex items-center space-x-1.5 cursor-pointer"
+                >
+                  {workspaceBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{t.workspace.confirmProceed}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -2,6 +2,8 @@
  * Gemini AI Agricultural & Pesticide Advisory Service
  */
 
+import { getApiSessionToken } from './api';
+
 export interface AdvisoryRequest {
   cropName: string;
   season: string;
@@ -19,9 +21,15 @@ export interface AdvisoryResponse {
 
 export async function getGeminiCropAdvice(req: AdvisoryRequest): Promise<AdvisoryResponse> {
   try {
+    const token = getApiSessionToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
     const res = await fetch('/api/gemini-crop-advisor', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(req)
     });
 

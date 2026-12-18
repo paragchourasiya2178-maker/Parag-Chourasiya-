@@ -12,9 +12,11 @@ import {
   Upload, 
   RotateCcw, 
   CheckCircle2,
-  Image as ImageIcon
+  Image as ImageIcon,
+  AlertTriangle
 } from 'lucide-react';
 import { useLanguage } from '../../i18n/LanguageContext';
+import { PcLocalStorageCard } from './PcLocalStorageCard';
 
 interface SettingsViewProps {
   settings: CompanySettings;
@@ -38,10 +40,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const { t } = useLanguage();
   const [formData, setFormData] = useState<CompanySettings>({ ...settings });
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   useEffect(() => {
     setFormData({ ...settings });
   }, [settings]);
+
+  const showNotice = (type: 'success' | 'error', text: string) => {
+    setStatusNotice({ type, text });
+    window.setTimeout(() => {
+      setStatusNotice((prev) => (prev?.text === text ? null : prev));
+    }, 4000);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,7 +69,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       const content = event.target?.result as string;
       if (content) {
         onImportBackup(content);
-        alert(t.settings.restoreSuccess);
+        showNotice('success', t.settings.restoreSuccess);
       }
     };
     reader.readAsText(file);
@@ -68,7 +79,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) {
-      alert(t.settings.logoTooLarge);
+      showNotice('error', t.settings.logoTooLarge);
       return;
     }
     const reader = new FileReader();
@@ -110,6 +121,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {t.settings.subtitle}
           </p>
         </div>
+
+        {statusNotice && (
+          <div
+            className={`px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center space-x-2 ${
+              statusNotice.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-red-50 border-red-200 text-red-800'
+            }`}
+          >
+            {statusNotice.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+            )}
+            <span>{statusNotice.text}</span>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -338,6 +366,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {/* Sync & Backup Management (1 Col) */}
         <div className="space-y-6">
+
+          {/* Direct PC Local Storage & Loss Prevention */}
+          <PcLocalStorageCard
+            onImportBackup={onImportBackup}
+            onSyncCompleted={onManualSync}
+          />
           
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
             <div className="flex items-center space-x-2 font-bold text-slate-900 text-sm pb-2 border-b border-slate-100">
@@ -350,7 +384,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span>{t.settings.manualSyncTitle}</span>
                 <button
                   onClick={onManualSync}
-                  className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg transition-colors flex items-center space-x-1"
+                  className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg transition-colors flex items-center space-x-1 cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3" />
                   <span>{t.settings.syncNow}</span>
@@ -372,7 +406,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span>{t.settings.exportJson}</span>
               </button>
 
-              <label className="w-full py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl border border-slate-200 transition-colors flex items-center justify-center space-x-2 cursor-pointer block">
+              <label className="w-full py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl border border-slate-200 transition-colors flex items-center justify-center space-x-2 cursor-pointer">
                 <Upload className="w-4 h-4 text-indigo-700" />
                 <span>{t.settings.restoreJson}</span>
                 <input
@@ -383,17 +417,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
               </label>
 
-              <button
-                onClick={() => {
-                  if (confirm(t.settings.resetConfirm)) {
-                    onResetDemo();
-                  }
-                }}
-                className="w-full py-2 bg-red-50 hover:bg-red-100 text-red-800 font-bold rounded-xl border border-red-200 transition-colors flex items-center justify-center space-x-2 cursor-pointer mt-3"
-              >
-                <RotateCcw className="w-4 h-4 text-red-600" />
-                <span>{t.settings.resetFactory}</span>
-              </button>
+              {confirmResetOpen ? (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-xl space-y-2 mt-3">
+                  <p className="text-[11px] font-semibold text-red-900">{t.settings.resetConfirm}</p>
+                  <div className="flex items-center justify-end space-x-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetOpen(false)}
+                      className="px-3 py-1 bg-white text-slate-700 font-bold rounded-lg border border-slate-200 cursor-pointer"
+                    >
+                      {t.estimate.cancel}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetDemo();
+                        setConfirmResetOpen(false);
+                      }}
+                      className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg cursor-pointer"
+                    >
+                      {t.settings.resetFactory}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetOpen(true)}
+                  className="w-full py-2 bg-red-50 hover:bg-red-100 text-red-800 font-bold rounded-xl border border-red-200 transition-colors flex items-center justify-center space-x-2 cursor-pointer mt-3"
+                >
+                  <RotateCcw className="w-4 h-4 text-red-600" />
+                  <span>{t.settings.resetFactory}</span>
+                </button>
+              )}
             </div>
           </div>
 

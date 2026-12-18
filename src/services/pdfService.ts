@@ -16,9 +16,19 @@ async function loadLogoAsJpegDataUrl(logoUrl?: string): Promise<string | null> {
   if (logoDataCache[src]) return logoDataCache[src];
 
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (!settled) {
+        settled = true;
+        resolve(val);
+      }
+    };
+
+    const timer = window.setTimeout(() => finish(null), 2500);
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      window.clearTimeout(timer);
       try {
         const canvas = document.createElement('canvas');
         const size = 256;
@@ -26,7 +36,7 @@ async function loadLogoAsJpegDataUrl(logoUrl?: string): Promise<string | null> {
         canvas.height = size;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve(null);
+          finish(null);
           return;
         }
         ctx.fillStyle = '#ffffff';
@@ -37,19 +47,41 @@ async function loadLogoAsJpegDataUrl(logoUrl?: string): Promise<string | null> {
         ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
         const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
         logoDataCache[src] = dataUrl;
-        resolve(dataUrl);
+        finish(dataUrl);
       } catch {
-        resolve(null);
+        finish(null);
       }
     };
-    img.onerror = () => resolve(null);
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      finish(null);
+    };
     img.src = src;
   });
 }
 
+function num(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 // Helper to format currency in INR
-function formatINR(amount: number): string {
-  return `INR ${amount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+function formatINR(amount: unknown): string {
+  const n = num(amount);
+  return `INR ${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const safeName = filename.replace(/[/\\?%*:|"<>]/g, '_');
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = safeName;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
 /**
@@ -179,21 +211,26 @@ export function generateInvoicePdfDoc(
   yPos += 26;
 
   // 4. Products Table using jspdf-autotable
-  const tableData = invoice.items.map((item, index) => {
-    const sub = item.rate * item.quantity;
-    const disc = item.discountAmount || 0;
-    const taxable = item.taxableAmount || (sub - disc);
+  const items = Array.isArray(invoice.items) ? invoice.items : [];
+  const tableData = items.map((item, index) => {
+    const rate = num(item.rate);
+    const qty = num(item.quantity);
+    const sub = rate * qty;
+    const disc = num(item.discountAmount);
+    const taxable = item.taxableAmount !== undefined ? num(item.taxableAmount) : (sub - disc);
+    const gstRate = num(item.gstRate);
+    const total = num(item.total);
     return [
       (index + 1).toString(),
-      `${item.productName}\nPacking: ${item.packing}`,
+      `${item.productName || 'Product'}\nPacking: ${item.packing || '-'}`,
       item.hsn || '3808',
       item.batchNumber || 'MCS-B26',
-      item.quantity.toString(),
-      `INR ${item.rate.toFixed(2)}`,
+      qty.toString(),
+      `INR ${rate.toFixed(2)}`,
       disc > 0 ? `-INR ${disc.toFixed(2)}` : '-',
       `INR ${taxable.toFixed(2)}`,
-      `${item.gstRate}%`,
-      `INR ${item.total.toFixed(2)}`
+      `${gstRate}%`,
+      `INR ${total.toFixed(2)}`
     ];
   });
 
@@ -232,7 +269,7 @@ export function generateInvoicePdfDoc(
   });
 
   // Get final Y after autoTable
-  const finalY = (doc as any).lastAutoTable.finalY + 6;
+  const finalY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || yPos + 20) + 6;
 
   // 5. HSN Tax Summary Breakdown & Financial Totals
   const leftColWidth = 92;
@@ -240,13 +277,15 @@ export function generateInvoicePdfDoc(
 
   // HSN Table on the left
   const hsnMap: Record<string, { taxable: number; gstRate: number; taxAmt: number }> = {};
-  invoice.items.forEach(item => {
+  items.forEach(item => {
     const hsn = item.hsn || '3808';
+    const rate = num(item.rate);
+    const qty = num(item.quantity);
     if (!hsnMap[hsn]) {
-      hsnMap[hsn] = { taxable: 0, gstRate: item.gstRate, taxAmt: 0 };
+      hsnMap[hsn] = { taxable: 0, gstRate: num(item.gstRate), taxAmt: 0 };
     }
-    hsnMap[hsn].taxable += (item.taxableAmount || (item.rate * item.quantity));
-    hsnMap[hsn].taxAmt += item.gstAmount;
+    hsnMap[hsn].taxable += item.taxableAmount !== undefined ? num(item.taxableAmount) : (rate * qty - num(item.discountAmount));
+    hsnMap[hsn].taxAmt += num(item.gstAmount);
   });
 
   const hsnRows = Object.entries(hsnMap).map(([hsn, d]) => [
@@ -506,16 +545,24 @@ export function generateEstimatePdfDoc(
   yPos += 24;
 
   // 4. Products Table
-  const tableData = estimate.items.map((item, index) => [
-    (index + 1).toString(),
-    `${item.productName}\nPacking: ${item.packing}`,
-    item.hsn || '3808',
-    item.quantity.toString(),
-    `INR ${item.rate.toFixed(2)}`,
-    item.discountAmount ? `-INR ${item.discountAmount.toFixed(2)}` : '-',
-    `${item.gstRate}%`,
-    `INR ${item.total.toFixed(2)}`
-  ]);
+  const items = Array.isArray(estimate.items) ? estimate.items : [];
+  const tableData = items.map((item, index) => {
+    const rate = num(item.rate);
+    const qty = num(item.quantity);
+    const disc = num(item.discountAmount);
+    const gstRate = num(item.gstRate);
+    const total = num(item.total);
+    return [
+      (index + 1).toString(),
+      `${item.productName || 'Product'}\nPacking: ${item.packing || '-'}`,
+      item.hsn || '3808',
+      qty.toString(),
+      `INR ${rate.toFixed(2)}`,
+      disc > 0 ? `-INR ${disc.toFixed(2)}` : '-',
+      `${gstRate}%`,
+      `INR ${total.toFixed(2)}`
+    ];
+  });
 
   autoTable(doc, {
     startY: yPos,
@@ -543,23 +590,56 @@ export function generateEstimatePdfDoc(
       5: { halign: 'right', cellWidth: 20 },
       6: { halign: 'center', cellWidth: 12 },
       7: { halign: 'right', cellWidth: 26 }
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252]
     }
   });
 
-  const finalY = (doc as any).lastAutoTable.finalY + 6;
+  const finalY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || yPos + 20) + 6;
+  const subtotal = num(estimate.subtotal);
+  const discount = num(estimate.discount);
+  const cgst = num(estimate.cgst);
+  const sgst = num(estimate.sgst);
+  const igst = num(estimate.igst);
+  const grandTotal = num(estimate.grandTotal);
+  const isInterState = igst > 0 || (estimate.customerState?.toLowerCase() !== settings.state?.toLowerCase());
 
-  // 5. Totals
+  // Bank Details Box on Left
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(14, finalY, 90, 26, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(...primaryColor);
+  doc.text('COMPANY BANK & UPI DETAILS:', 18, finalY + 5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(51, 65, 85);
+  doc.text(`Bank: ${settings.bankName || 'N/A'}`, 18, finalY + 9.5);
+  doc.text(`A/C No: ${settings.accountNumber || 'N/A'} | IFSC: ${settings.ifscCode || 'N/A'}`, 18, finalY + 14);
+  doc.setFont('helvetica', 'bold');
+  doc.text(`UPI ID: ${settings.upiId || 'N/A'}`, 18, finalY + 19);
+
+  // 5. Totals on Right
   const totalsRows = [
-    ['Subtotal Amount:', formatINR(estimate.subtotal)],
-    ...(estimate.discount > 0 ? [['Total Discount:', `- ${formatINR(estimate.discount)}`]] : []),
-    ['Estimated GST:', formatINR(estimate.cgst + estimate.sgst + estimate.igst)],
-    ['ESTIMATED GRAND TOTAL:', formatINR(estimate.grandTotal)]
+    ['Subtotal Amount:', formatINR(subtotal)],
+    ...(discount > 0 ? [['Total Discount:', `- ${formatINR(discount)}`]] : []),
+    ...(isInterState
+      ? [['Estimated IGST:', formatINR(igst)]]
+      : [
+          ['Estimated CGST:', formatINR(cgst)],
+          ['Estimated SGST:', formatINR(sgst)]
+        ]),
+    ['ESTIMATED GRAND TOTAL:', formatINR(grandTotal)]
   ];
 
   autoTable(doc, {
     startY: finalY,
     body: totalsRows,
-    margin: { left: pageWidth - 100, right: 14 },
+    margin: { left: 112, right: 14 },
     theme: 'plain',
     bodyStyles: {
       fontSize: 8,
@@ -579,44 +659,95 @@ export function generateEstimatePdfDoc(
     }
   });
 
+  const totalsFinalY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || finalY + 28) + 8;
+  const bottomBoxY = Math.max(finalY + 30, totalsFinalY);
+
+  // 6. Terms & Signatory
+  doc.setDrawColor(203, 213, 225);
+  doc.line(14, bottomBoxY, pageWidth - 14, bottomBoxY);
+
+  const footerY = bottomBoxY + 5;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  doc.setTextColor(15, 23, 42);
+  doc.text('QUOTATION TERMS:', 14, footerY);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`1. Quotation valid until ${estimate.validUntil || '15 days from issue'}.`, 14, footerY + 4);
+  doc.text('2. GST & transport charges apply as per actual dispatch date.', 14, footerY + 7.5);
+  doc.text('3. This is a Proforma Price Estimate, not a Tax Invoice.', 14, footerY + 11);
+
+  const sigX = pageWidth - 65;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`For ${(settings.companyName || 'MICRO CROP SCIENCE').toUpperCase()}`, sigX, footerY);
+
+  doc.setLineWidth(0.3);
+  doc.setDrawColor(148, 163, 184);
+  doc.line(sigX, footerY + 14, sigX + 50, footerY + 14);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Authorised Signatory', sigX + 25, footerY + 18, { align: 'center' });
+
+  const pageCount = (doc as unknown as { internal: { getNumberOfPages: () => number } }).internal.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    doc.setFontSize(6.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text(
+      `Micro Crop Science ERP • Proforma Quotation / Estimate • Page ${i} of ${pageCount}`,
+      pageWidth / 2,
+      290,
+      { align: 'center' }
+    );
+  }
+
   return doc;
 }
 
 /**
- * Returns Blob Data URL for PDF Preview in Modal Iframe / Object
+ * Returns a Blob Object URL for PDF Preview (avoids data:application/pdf iframe blocks)
  */
 export async function getInvoicePdfDataUrl(invoice: Invoice, settings: CompanySettings): Promise<string> {
   const logoDataUrl = await loadLogoAsJpegDataUrl(settings.logoUrl);
   const doc = generateInvoicePdfDoc(invoice, settings, logoDataUrl);
-  return doc.output('datauristring');
+  const blob = doc.output('blob');
+  return URL.createObjectURL(blob);
 }
 
 export async function getEstimatePdfDataUrl(estimate: Estimate, settings: CompanySettings): Promise<string> {
   const logoDataUrl = await loadLogoAsJpegDataUrl(settings.logoUrl);
   const doc = generateEstimatePdfDoc(estimate, settings, logoDataUrl);
-  return doc.output('datauristring');
+  const blob = doc.output('blob');
+  return URL.createObjectURL(blob);
 }
 
 /**
- * Downloads invoice PDF directly to user machine
+ * Downloads invoice PDF directly to user machine using Blob URL
  */
 export async function downloadInvoicePdf(invoice: Invoice, settings: CompanySettings): Promise<void> {
   const logoDataUrl = await loadLogoAsJpegDataUrl(settings.logoUrl);
   const doc = generateInvoicePdfDoc(invoice, settings, logoDataUrl);
-  doc.save(`${invoice.invoiceNumber.replace(/[/\\?%*:|"<>]/g, '_')}_GST_Invoice.pdf`);
+  const blob = doc.output('blob');
+  triggerBlobDownload(blob, `${invoice.invoiceNumber}_GST_Invoice.pdf`);
 }
 
 /**
- * Downloads estimate PDF directly to user machine
+ * Downloads estimate PDF directly to user machine using Blob URL
  */
 export async function downloadEstimatePdf(estimate: Estimate, settings: CompanySettings): Promise<void> {
   const logoDataUrl = await loadLogoAsJpegDataUrl(settings.logoUrl);
   const doc = generateEstimatePdfDoc(estimate, settings, logoDataUrl);
-  doc.save(`${estimate.estimateNumber.replace(/[/\\?%*:|"<>]/g, '_')}_Estimate.pdf`);
+  const blob = doc.output('blob');
+  triggerBlobDownload(blob, `${estimate.estimateNumber}_Estimate.pdf`);
 }
 
 /**
- * Shares PDF via WhatsApp
+ * Shares Invoice PDF via WhatsApp
  */
 export async function shareInvoicePdfWhatsApp(invoice: Invoice, settings: CompanySettings): Promise<void> {
   await downloadInvoicePdf(invoice, settings);
@@ -627,17 +758,17 @@ export async function shareInvoicePdfWhatsApp(invoice: Invoice, settings: Compan
     `*Invoice No:* ${invoice.invoiceNumber}\n` +
     `*Date:* ${invoice.date}\n` +
     `*Customer:* ${invoice.customerFirmName} (${invoice.customerName})\n\n` +
-    `*Grand Total:* INR ${invoice.grandTotal.toLocaleString('en-IN')}\n` +
-    `*Paid Amount:* INR ${invoice.paidAmount.toLocaleString('en-IN')}\n` +
-    `*Balance Due:* INR ${invoice.balanceAmount.toLocaleString('en-IN')}\n\n` +
+    `*Grand Total:* INR ${num(invoice.grandTotal).toLocaleString('en-IN')}\n` +
+    `*Paid Amount:* INR ${num(invoice.paidAmount).toLocaleString('en-IN')}\n` +
+    `*Balance Due:* INR ${num(invoice.balanceAmount).toLocaleString('en-IN')}\n\n` +
     `*UPI ID:* ${settings.upiId}\n` +
     `Thank you for doing business with Micro Crop Science!`;
 
-  window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank');
+  window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
 }
 
 /**
- * Shares PDF via Email
+ * Shares Invoice PDF via Email
  */
 export async function shareInvoicePdfEmail(invoice: Invoice, settings: CompanySettings): Promise<void> {
   await downloadInvoicePdf(invoice, settings);
@@ -648,9 +779,9 @@ export async function shareInvoicePdfEmail(invoice: Invoice, settings: CompanySe
     `Please find attached the official GST Tax Invoice from ${settings.companyName}.\n\n` +
     `Invoice Number: ${invoice.invoiceNumber}\n` +
     `Invoice Date: ${invoice.date}\n` +
-    `Total Amount: INR ${invoice.grandTotal.toLocaleString('en-IN')}\n` +
-    `Amount Paid: INR ${invoice.paidAmount.toLocaleString('en-IN')}\n` +
-    `Balance Due: INR ${invoice.balanceAmount.toLocaleString('en-IN')}\n\n` +
+    `Total Amount: INR ${num(invoice.grandTotal).toLocaleString('en-IN')}\n` +
+    `Amount Paid: INR ${num(invoice.paidAmount).toLocaleString('en-IN')}\n` +
+    `Balance Due: INR ${num(invoice.balanceAmount).toLocaleString('en-IN')}\n\n` +
     `Note: The PDF document has been downloaded to your computer. Please attach it to this email.\n\n` +
     `Bank Account Details:\n` +
     `Bank: ${settings.bankName}\n` +

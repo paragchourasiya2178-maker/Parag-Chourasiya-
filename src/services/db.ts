@@ -24,6 +24,7 @@ import {
   INITIAL_FOLLOWUPS,
   DEFAULT_COMPANY_LOGO
 } from '../data/initialData';
+import { pcStorage } from './pcStorage';
 
 const STORAGE_KEYS = {
   SETTINGS: 'mcs_company_settings',
@@ -137,6 +138,49 @@ class LocalDatabase {
       ];
       localStorage.setItem(STORAGE_KEYS.SYNC_LOGS, JSON.stringify(initialLogs));
     }
+    // Ensure initial IndexedDB mirror exists
+    void pcStorage.getIdbMirror().then((existing) => {
+      if (!existing) {
+        void pcStorage.saveIdbMirror(this.exportBackupJSON());
+      }
+    });
+  }
+
+  /**
+   * Checks IndexedDB mirror on boot and restores if localStorage appears wiped/empty
+   * while a richer mirror snapshot exists.
+   */
+  public async recoverFromIdbMirrorIfNeeded(): Promise<boolean> {
+    try {
+      const mirror = await pcStorage.getIdbMirror();
+      if (!mirror?.json) return false;
+
+      const parsed = JSON.parse(mirror.json);
+      const localInvoices = this.getInvoices();
+      const localCustomers = this.getCustomers();
+      const localEstimates = this.getEstimates();
+
+      const looksLikePristineDemo =
+        localInvoices.length <= INITIAL_INVOICES.length &&
+        localCustomers.length <= INITIAL_CUSTOMERS.length &&
+        localEstimates.length <= INITIAL_ESTIMATES.length;
+
+      const mirrorHasMoreRecords =
+        (Array.isArray(parsed.invoices) && parsed.invoices.length > localInvoices.length) ||
+        (Array.isArray(parsed.customers) && parsed.customers.length > localCustomers.length) ||
+        (Array.isArray(parsed.estimates) && parsed.estimates.length > localEstimates.length);
+
+      if (looksLikePristineDemo && mirrorHasMoreRecords) {
+        return this.importBackupJSON(mirror.json, false);
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  private triggerPcBackup(isCritical = false): void {
+    pcStorage.scheduleAutoSync(() => this.exportBackupJSON(), isCritical);
   }
 
   // Getters
@@ -154,6 +198,7 @@ class LocalDatabase {
   public saveSettings(settings: CompanySettings): void {
     localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
     this.addSyncLog('SYNC_ALL', 'Updated Company Settings & Tax Configuration');
+    this.triggerPcBackup(false);
   }
 
   public getUsers(): User[] {
@@ -189,6 +234,7 @@ class LocalDatabase {
     }
     localStorage.setItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(customers));
     this.addSyncLog('ADD_CUSTOMER', `Saved customer: ${customer.firmName} (${customer.name})`);
+    this.triggerPcBackup(false);
     return customers;
   }
 
@@ -207,6 +253,7 @@ class LocalDatabase {
     }
     localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(products));
     this.addSyncLog('UPDATE_STOCK', `Updated product: ${product.productName} (Stock: ${product.stock})`);
+    this.triggerPcBackup(false);
     return products;
   }
 
@@ -255,6 +302,7 @@ class LocalDatabase {
     }
 
     this.addSyncLog('CREATE_INVOICE', `Created Tax Invoice #${invoice.invoiceNumber} for ${invoice.customerFirmName} - Amount: ₹${invoice.grandTotal.toLocaleString('en-IN')}`);
+    this.triggerPcBackup(true);
 
     return { invoices, products, customer: updatedCustomer };
   }
@@ -274,6 +322,25 @@ class LocalDatabase {
     }
     localStorage.setItem(STORAGE_KEYS.ESTIMATES, JSON.stringify(estimates));
     this.addSyncLog('CREATE_INVOICE', `Saved Estimate #${estimate.estimateNumber} for ${estimate.customerFirmName}`);
+    this.triggerPcBackup(false);
+    return estimates;
+  }
+
+  public markEstimateConverted(estimateId: string, convertedInvoiceId: string): Estimate[] {
+    const estimates = this.getEstimates().map(e =>
+      e.id === estimateId
+        ? { ...e, status: 'Converted' as const, convertedInvoiceId }
+        : e
+    );
+    localStorage.setItem(STORAGE_KEYS.ESTIMATES, JSON.stringify(estimates));
+    this.triggerPcBackup(true);
+    return estimates;
+  }
+
+  public deleteEstimate(estimateId: string): Estimate[] {
+    const estimates = this.getEstimates().filter(e => e.id !== estimateId);
+    localStorage.setItem(STORAGE_KEYS.ESTIMATES, JSON.stringify(estimates));
+    this.triggerPcBackup(false);
     return estimates;
   }
 
@@ -312,6 +379,7 @@ class LocalDatabase {
     }
 
     this.addSyncLog('RECEIVE_PAYMENT', `Received payment ₹${payment.amount.toLocaleString('en-IN')} via ${payment.paymentMode} from ${payment.customerName}`);
+    this.triggerPcBackup(true);
 
     return { payments, customers, invoices };
   }
@@ -330,6 +398,7 @@ class LocalDatabase {
       crops.unshift(crop);
     }
     localStorage.setItem(STORAGE_KEYS.CROPS, JSON.stringify(crops));
+    this.triggerPcBackup(false);
     return crops;
   }
 
@@ -348,6 +417,7 @@ class LocalDatabase {
     }
     localStorage.setItem(STORAGE_KEYS.SALESMEN, JSON.stringify(salesmen));
     this.addSyncLog('SALES_ACTIVITY', `Saved salesman profile: ${salesman.name} (${salesman.territory})`);
+    this.triggerPcBackup(false);
     return salesmen;
   }
 
@@ -369,12 +439,14 @@ class LocalDatabase {
       'SALES_ACTIVITY',
       `Follow-up (${followUp.status}) for ${followUp.customerFirmName} by ${followUp.salesmanName}`
     );
+    this.triggerPcBackup(false);
     return followUps;
   }
 
   public deleteFollowUp(id: string): SalesFollowUp[] {
     const followUps = this.getFollowUps().filter(f => f.id !== id);
     localStorage.setItem(STORAGE_KEYS.FOLLOWUPS, JSON.stringify(followUps));
+    this.triggerPcBackup(false);
     return followUps;
   }
 
@@ -417,10 +489,11 @@ class LocalDatabase {
     return JSON.stringify(backupData, null, 2);
   }
 
-  public importBackupJSON(jsonStr: string): boolean {
+  public importBackupJSON(jsonStr: string, triggerSync = true): boolean {
     try {
       const data = JSON.parse(jsonStr);
       if (data.settings) localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(data.settings));
+      if (data.users) localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(data.users));
       if (data.customers) localStorage.setItem(STORAGE_KEYS.CUSTOMERS, JSON.stringify(data.customers));
       if (data.products) localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(data.products));
       if (data.invoices) localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(data.invoices));
@@ -430,6 +503,9 @@ class LocalDatabase {
       if (data.salesmen) localStorage.setItem(STORAGE_KEYS.SALESMEN, JSON.stringify(data.salesmen));
       if (data.followUps) localStorage.setItem(STORAGE_KEYS.FOLLOWUPS, JSON.stringify(data.followUps));
       this.addSyncLog('SYNC_ALL', 'Database restored from JSON backup file');
+      if (triggerSync) {
+        this.triggerPcBackup(false);
+      }
       return true;
     } catch (e) {
       console.error('Failed to parse backup JSON', e);
@@ -450,6 +526,7 @@ class LocalDatabase {
     localStorage.setItem(STORAGE_KEYS.SALESMEN, JSON.stringify(INITIAL_SALESMEN));
     localStorage.setItem(STORAGE_KEYS.FOLLOWUPS, JSON.stringify(INITIAL_FOLLOWUPS));
     this.addSyncLog('SYNC_ALL', 'Database reset to original factory demo state');
+    this.triggerPcBackup(false);
   }
 }
 

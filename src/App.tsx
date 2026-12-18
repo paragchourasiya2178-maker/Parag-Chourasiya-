@@ -30,9 +30,24 @@ import { SettingsView } from './components/settings/SettingsView';
 import { AdminView } from './components/admin/AdminView';
 
 function AppContent() {
-  // Initialize Local DB storage on boot
+  // Initialize Local DB storage on boot and recover from IndexedDB mirror if localStorage was wiped
   useEffect(() => {
     db.initStorage();
+    void db.recoverFromIdbMirrorIfNeeded().then((recovered) => {
+      if (recovered) {
+        setSettings(db.getSettings());
+        setAllUsers(db.getUsers());
+        setCustomers(db.getCustomers());
+        setProducts(db.getProducts());
+        setInvoices(db.getInvoices());
+        setEstimates(db.getEstimates());
+        setPayments(db.getPayments());
+        setCropSchedules(db.getCropSchedules());
+        setSalesmen(db.getSalesmen());
+        setFollowUps(db.getFollowUps());
+        setSyncLogs(db.getSyncLogs());
+      }
+    });
   }, []);
 
   // Auth & User State
@@ -132,6 +147,12 @@ function AppContent() {
     setSyncLogs(db.getSyncLogs());
   };
 
+  const handleDeleteEstimate = (id: string) => {
+    const updated = db.deleteEstimate(id);
+    setEstimates([...updated]);
+    setSyncLogs(db.getSyncLogs());
+  };
+
   const handleConvertToInvoice = (est: Estimate) => {
     // Construct new invoice from estimate
     const customer = customers.find(c => c.id === est.customerId);
@@ -174,10 +195,9 @@ function AppContent() {
 
     handleSaveInvoice(newInv);
 
-    // Update estimate status
-    const updatedEsts = estimates.map(e => e.id === est.id ? { ...e, status: 'Converted' as const, convertedInvoiceId: newInv.id } : e);
-    setEstimates(updatedEsts);
-    localStorage.setItem('mcs_estimates', JSON.stringify(updatedEsts));
+    // Update estimate status via db so IndexedDB mirror & PC disk storage stay synced
+    const updatedEsts = db.markEstimateConverted(est.id, newInv.id);
+    setEstimates([...updatedEsts]);
 
     // Navigate to invoices view
     setActiveTab('invoice');
@@ -376,6 +396,7 @@ function AppContent() {
                 currentUser={currentUser}
                 onSaveEstimate={handleSaveEstimate}
                 onConvertToInvoice={handleConvertToInvoice}
+                onDeleteEstimate={handleDeleteEstimate}
                 initialNewOpen={initialNewEstimate}
               />
             </RoleGuard>
